@@ -230,12 +230,9 @@ __marimo__/
 /token.json
 
 # Dataset hasil pengumpulan: tetap lokal
-/data/raw/*
-!/data/raw/.gitkeep
-/data/processed/*
-!/data/processed/.gitkeep
-/data/interim/*
-!/data/interim/.gitkeep
+/data/*
+!/data/.gitkeep
+
 
 # Catatan eksekusi dan progres pengambilan
 /logs/*
