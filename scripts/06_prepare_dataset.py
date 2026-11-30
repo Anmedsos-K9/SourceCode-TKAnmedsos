@@ -1,11 +1,6 @@
-r'''
-Gabungkan tiga keluaran cleaning TK 3 yang sudah tersedia di data/processed.
-
-Jalankan dari folder utama proyek di PowerShell:
+'''
+Cara run (Windows PowerShell):
     .\env\Scripts\python.exe .\scripts\06_prepare_dataset.py --output .\data\processed\data_tk3
-
-Gunakan nama folder output yang belum ada. Hasilnya mencakup dataset_tk3
-dan sampel_validasi_tk3 dalam format CSV dan Parquet, serta ringkasan_tk3.json.
 '''
 import argparse
 import json
