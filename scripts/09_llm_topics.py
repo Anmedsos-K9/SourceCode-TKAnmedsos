@@ -52,7 +52,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from topic_text import DEFAULT_INPUT, PROCESSED, latest_run, load_dataset, versioned_output  # noqa: E402  (scripts/topic_text.py)
+from topic_text import PROCESSED, latest_run, load_dataset, versioned_output  # noqa: E402  (scripts/topic_text.py)
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = 42
@@ -550,7 +550,7 @@ def main():
     parser = argparse.ArgumentParser(description="Pemodelan topik via LLM API.")
     parser.add_argument("stage", nargs="?", default="all", choices=["all", "discover", "consolidate", "assign", "compare"],
                         help="Tahap yang dijalankan (bawaan: all).")
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Folder keluaran skrip 06.")
+    parser.add_argument("--input", type=Path, help="Folder keluaran skrip 06. Bawaan: run terbaru yang selesai.")
     parser.add_argument("--validation", type=Path, help="Laporan skrip 07 (bawaan <input>/hasil_validasi_tk3.json).")
     parser.add_argument("--require-manual-audit", action="store_true",
                         help="Gagal jika laporan 07 belum mencatat anotasi manual.")

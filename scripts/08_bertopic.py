@@ -1,12 +1,13 @@
-r'''
+'''
 Jalankan BERTopic pada dataset_tk3 (skrip 06, lolos validasi skrip 07) dan ekspor lembar kodebook topik.
-Teks disiapkan oleh scripts/topic_text.py (fungsi yang sama dipakai skrip 09).
+Teks dasar disiapkan oleh scripts/topic_text.py. Untuk BERTopic, nama sumber dihapus
+dan singkatan diperluas sebelum embedding. Bentuk jamak disatukan untuk kata kunci.
 
 Cara run (Windows PowerShell, dari folder SourceCode-TKAnmedsos), setelah skrip 06 dan 07:
-    python .\scripts\08_bertopic.py
+    python ./scripts/08_bertopic.py
     Hasil masuk ke folder baru data/processed/bertopic_tk3_<waktu UTC>; run lama tidak ditimpa.
     --output mengganti nama dasar folder (penanda waktu tetap ditambahkan).
-    --input bawaan data/processed/data_tk3; --validation bawaan <input>/hasil_validasi_tk3.json
+    --input bawaan run dataset terbaru yang selesai; --validation bawaan <input>/hasil_validasi_tk3.json
 
 Paket berat dan model disimpan di folder proyek (lihat pylibs dan models di bawah SourceCode-TKAnmedsos).
 Pilihan penting:
@@ -36,7 +37,10 @@ MODEL_DIR = ROOT / "models"
 if LIB_DIR.is_dir():
     sys.path.append(str(LIB_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from topic_text import DEFAULT_INPUT, PROCESSED, load_dataset, versioned_output  # noqa: E402  (scripts/topic_text.py)
+from topic_text import (  # noqa: E402
+    PROCESSED, TOPIC_TOKEN, TOPIC_TOKEN_PATTERN,
+    build_bertopic_terms, build_bertopic_text, load_dataset, versioned_output,
+)
 SEED = 42
 FRAME_COLUMNS = [
     "frame_replacement", "frame_use_at_work", "frame_skills",
@@ -76,7 +80,7 @@ def build_model(args, embedding_model):
     hdbscan_model = HDBSCAN(min_cluster_size=args.min_cluster_size, min_samples=args.min_samples,
                             metric="euclidean", cluster_selection_method="eom", prediction_data=True)
     vectorizer = CountVectorizer(stop_words="english", ngram_range=(1, 2), min_df=args.min_df,
-                                 max_df=0.5, token_pattern=r"(?u)\b[a-zA-Z][a-zA-Z']+\b")
+                                 max_df=0.5, token_pattern=TOPIC_TOKEN_PATTERN)
     representation = None
     if args.representation == "keybert" and embedding_model is not None:
         from bertopic.representation import KeyBERTInspired
@@ -130,19 +134,37 @@ def codebook(model, corpus, docs, topics, embeddings):
 
 def run(args):
     corpus, lineage = load_dataset(args.input, args.validation, args.require_manual_audit, args.keep_ids)
+    corpus["text_model"] = [
+        build_bertopic_text(text, video_id) for text, video_id in zip(corpus["text_model"], corpus["video_id"])
+    ]
+    corpus["parent_text_model"] = [
+        build_bertopic_text(text, video_id) for text, video_id in zip(corpus["parent_text_model"], corpus["video_id"])
+    ]
+    usable = corpus["text_model"].map(lambda text: bool(TOPIC_TOKEN.search(text)))
+    dropped = int((~usable).sum())
+    corpus = corpus.loc[usable].reset_index(drop=True)
+    if corpus.empty:
+        raise ValueError("Tidak ada teks BERTopic yang tersisa setelah penghapusan nama sumber dan penanda.")
+    corpus["word_count_model"] = corpus["text_model"].str.split().str.len()
+    lineage["dropped_empty_bertopic_text"] = dropped
+    lineage["rows_used"] = len(corpus)
+    if dropped:
+        print(f"Teks tanpa kata setelah normalisasi BERTopic: {dropped} komentar dilewati.")
+
+    docs = corpus["text_model"].tolist()
+    term_docs, singulars = build_bertopic_terms(docs)
     output = versioned_output(args.output)
     print(f"Folder hasil: {output}")
-    docs = corpus["text_model"].tolist()
 
     embeddings, embedding_model = compute_embeddings(docs, args, output)
     model, vectorizer = build_model(args, embedding_model)
-    topics, _ = model.fit_transform(docs, embeddings)
+    topics, _ = model.fit_transform(term_docs, embeddings)
     original_topics = list(topics)
     outlier_before = float(np.mean(np.array(topics) == -1))
 
     if args.reduce_outliers:
-        topics = model.reduce_outliers(docs, topics, strategy="embeddings", embeddings=embeddings)
-        model.update_topics(docs, topics=topics, vectorizer_model=vectorizer)
+        topics = model.reduce_outliers(term_docs, topics, strategy="embeddings", embeddings=embeddings)
+        model.update_topics(term_docs, topics=topics, vectorizer_model=vectorizer)
         topics = list(topics)
 
     sheet = codebook(model, corpus, docs, topics, embeddings)
@@ -152,6 +174,7 @@ def run(args):
     keep = ["comment_id", "video_id", "comment_type", "published_at", "published_month_utc",
             "relevance_confidence", *FRAME_COLUMNS, "text_clean", "text_model", "parent_text_model", "word_count_model"]
     assignments = corpus[keep].copy()
+    assignments["text_topic_terms"] = term_docs
     assignments["topic"] = topics
     assignments["topic_before_outlier_reduction"] = original_topics
     assignments.to_parquet(output / "doc_topics.parquet", index=False)
@@ -170,6 +193,7 @@ def run(args):
         "arguments": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "seed": SEED,
         "documents": len(docs),
+        "keyword_plural_to_singular": singulars,
         "topics_found": len(real_topics),
         "outlier_share_before_reduction": round(outlier_before, 4),
         "outlier_share_final": round(float(np.mean(np.array(topics) == -1)), 4),
@@ -186,7 +210,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description="Jalankan BERTopic pada dataset_tk3 yang sudah divalidasi.")
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Folder keluaran skrip 06.")
+    parser.add_argument("--input", type=Path, help="Folder keluaran skrip 06. Bawaan: run terbaru yang selesai.")
     parser.add_argument("--validation", type=Path, help="Laporan skrip 07 (bawaan <input>/hasil_validasi_tk3.json).")
     parser.add_argument("--require-manual-audit", action="store_true",
                         help="Gagal jika laporan 07 belum mencatat anotasi manual.")

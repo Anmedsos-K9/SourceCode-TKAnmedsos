@@ -21,14 +21,55 @@ from pathlib import Path
 
 import pandas as pd
 
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_INPUT = ROOT / "data" / "processed" / "data_tk3"
+from run_paths import DEFAULT_INPUT, PROCESSED, latest_run, resolve_dataset_run, timestamp, versioned_output
+
 REPORT_NAME = "hasil_validasi_tk3.json"
 
 PLACEHOLDERS = re.compile(r"\[(?:User|Intensified)\]")
 # nama emoji dari library emoji, mis. face_with_rolling_eyes, beserta penanda ulang "x6"
 EMOJI_NAME = re.compile(r"\b[a-z]+(?:_[a-z0-9]+)+\b(?:\s+x\d+\b)?")
 SPACES = re.compile(r"\s+")
+
+# Sumber dan pembicara yang sering muncul sebagai kata kunci tanpa menjelaskan isi topik.
+SOURCE_MENTIONS = re.compile(
+    r"\b(?:frontline[\s-]+pbs(?:\s*\|\s*official)?|pbs[\s-]+frontline|"
+    r"(?:the[\s-]+)?diary[\s-]+of[\s-]+(?:a[\s-]+)?ceo|thediaryofaceo|doac|"
+    r"y[\s-]*combinator|yc|(?:ed(?:ward)?[\s-]+)?zitron|(?:steven[\s-]+)?bartlett|"
+    r"(?:garry|gary)[\s-]+tan)\b(?:['’]s\b)?",
+    re.IGNORECASE,
+)
+FRONTLINE_WORK = re.compile(
+    r"\bfrontline(?=[\s-]+(?:jobs?|workers?|roles?|work|staff|employees?|teams?|nurses?|"
+    r"personnel|services?|positions?|healthcare|health)\b)", re.IGNORECASE,
+)
+FRONTLINE_CHANNEL = re.compile(r"\b(?:frontline|pbs)\b(?:['’]s\b)?", re.IGNORECASE)
+GUEST_FIRST_NAMES = {
+    "IqwSb2hO1jE": re.compile(r"\bgarry\b(?:['’]s\b)?", re.IGNORECASE),
+    "Lf5oqGOCRCM": re.compile(
+        r"(?<!special )(?<!higher )(?<!general )\b(?:ed|steven)\b(?:['’]s\b)?",
+        re.IGNORECASE,
+    ),
+}
+BERTOPIC_EXPANSIONS = {
+    "ppl": "people", "idk": "I do not know", "imo": "in my opinion",
+    "imho": "in my opinion", "w/": "with", "w/o": "without", "b/c": "because",
+    "it'll": "it will",
+    "don't": "do not", "doesn't": "does not", "can't": "cannot", "won't": "will not",
+}
+SHORT_FORM = re.compile(
+    r"(?<!\w)(?:" + "|".join(re.escape(key) for key in sorted(BERTOPIC_EXPANSIONS, key=len, reverse=True))
+    + r")(?!\w)", re.IGNORECASE,
+)
+TOPIC_TOKEN_PATTERN = r"(?u)\b[a-zA-Z][a-zA-Z']+\b"
+TOPIC_TOKEN = re.compile(TOPIC_TOKEN_PATTERN)
+KNOWN_PLURALS = {
+    "hallucinations": "hallucination", "llms": "llm", "ceos": "ceo",
+    "jobs": "job", "workers": "worker", "tasks": "task", "drivers": "driver",
+    "developers": "developer", "employees": "employee", "skills": "skill",
+    "layoffs": "layoff", "taxes": "tax", "technologies": "technology",
+    "analyses": "analysis", "children": "child", "indices": "index",
+}
+NON_PLURALS = {"analysis", "bias", "business", "news", "series", "species", "status", "yes"}
 
 
 def build_text_model(text):
@@ -39,13 +80,50 @@ def build_text_model(text):
     return SPACES.sub(" ", text).strip()
 
 
+def build_bertopic_text(text, video_id):
+    """Siapkan teks embedding BERTopic dengan ekspansi singkatan dan penghapusan nama sumber."""
+    if not isinstance(text, str):
+        return None
+    text = text.replace("’", "'")
+    text = SOURCE_MENTIONS.sub(" ", text)
+    text = FRONTLINE_CHANNEL.sub(" ", FRONTLINE_WORK.sub("front-line", text))
+    first_names = GUEST_FIRST_NAMES.get(video_id)
+    if first_names is not None:
+        text = first_names.sub(" ", text)
+    text = SHORT_FORM.sub(lambda match: BERTOPIC_EXPANSIONS[match.group().lower()], text)
+    return SPACES.sub(" ", text).strip()
+
+
+def build_bertopic_terms(docs):
+    """Satukan bentuk jamak untuk c-TF-IDF tanpa mengubah tata bahasa teks embedding."""
+    vocabulary = {match.group().lower() for doc in docs for match in TOPIC_TOKEN.finditer(doc)}
+    singulars = dict(KNOWN_PLURALS)
+    for token in sorted(vocabulary):
+        if token in singulars or token in NON_PLURALS or len(token) < 4 or token.endswith(("ss", "us", "is")):
+            continue
+        candidates = []
+        if token.endswith("ies"):
+            candidates.append(token[:-3] + "y")
+        if token.endswith(("ches", "shes", "sses", "xes", "zzes", "oes")):
+            candidates.append(token[:-2])
+        if token.endswith("s"):
+            candidates.append(token[:-1])
+        for singular in candidates:
+            if len(singular) >= 3 and singular in vocabulary:
+                singulars[token] = singular
+                break
+
+    terms = [TOPIC_TOKEN.sub(lambda match: singulars.get(match.group().lower(), match.group()), doc) for doc in docs]
+    return terms, {token: singulars[token] for token in sorted(vocabulary & singulars.keys())}
+
+
 def _read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def load_dataset(folder=None, report_path=None, require_manual_audit=False, keep_ids=None):
     """Kembalikan (dataset siap model, info asal-usul). Gagal dengan ValueError jika rantai 06-07 tidak lengkap."""
-    folder = Path(folder or DEFAULT_INPUT).resolve()
+    folder = resolve_dataset_run(folder)
     report_path = Path(report_path or folder / REPORT_NAME).resolve()
     dataset_path = folder / "dataset_tk3.parquet"
     for path, step in ((folder / "SUCCESS", "06"), (dataset_path, "06"),
@@ -104,33 +182,3 @@ def load_dataset(folder=None, report_path=None, require_manual_audit=False, keep
     if reviewed == 0:
         print("Catatan: belum ada anotasi manual di laporan 07; data baru tervalidasi secara struktur.")
     return dataset, lineage
-
-
-# ------------------------------------------------------------- versi folder hasil
-PROCESSED = ROOT / "data" / "processed"
-
-
-def timestamp():
-    """Penanda waktu UTC dengan format yang sama seperti folder cleaned_* (mis. 20261201T120501_123456Z)."""
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
-
-
-def versioned_output(base):
-    """Folder hasil baru <base>_<waktu UTC>. Hasil run sebelumnya tidak pernah ditimpa atau dihapus."""
-    base = Path(base).resolve()
-    folder = base.with_name(f"{base.name}_{timestamp()}")
-    folder.mkdir(parents=True, exist_ok=False)
-    return folder
-
-
-def latest_run(path, marker):
-    """Folder run untuk dibaca. Jika path adalah folder yang berisi marker, folder itu dipakai; jika tidak,
-    dipilih folder <path>_<waktu> terbaru yang berisi marker (penanda waktu diurutkan sebagai teks)."""
-    path = Path(path).resolve()
-    if (path / marker).exists():
-        return path
-    candidates = sorted(p for p in path.parent.glob(f"{path.name}_*") if (p / marker).exists())
-    if not candidates:
-        raise ValueError(f"Tidak ada run {path.name} atau {path.name}_<waktu> yang berisi {marker} di {path.parent}")
-    return candidates[-1]
