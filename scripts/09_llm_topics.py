@@ -52,7 +52,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from topic_text import PROCESSED, latest_run, load_dataset, versioned_output  # noqa: E402  (scripts/topic_text.py)
+from topic_text import PROCESSED, latest_run, load_dataset, versioned_output  
 
 ROOT = Path(__file__).resolve().parents[1]
 SEED = 42

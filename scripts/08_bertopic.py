@@ -37,7 +37,7 @@ MODEL_DIR = ROOT / "models"
 if LIB_DIR.is_dir():
     sys.path.append(str(LIB_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from topic_text import (  # noqa: E402
+from topic_text import (  
     PROCESSED, TOPIC_TOKEN, TOPIC_TOKEN_PATTERN,
     build_bertopic_terms, build_bertopic_text, load_dataset, versioned_output,
 )
