@@ -20,6 +20,9 @@ Keluaran ke folder baru data/processed/rq2_tk3_<waktu UTC>:
     examples.csv                   contoh komentar per topik x stance untuk pembahasan kualitatif
     fig_stance_by_topic.png        diverging stacked bar stance per topik
     fig_stance_x_sentiment.png     heatmap stance x sentimen
+    fig_sentiment_by_topic.png     diverging stacked bar sentimen per topik
+    fig_accept_tone_by_topic.png   nada penerimaan: komposisi sentimen komentar 'menerima' per topik
+    fig_by_video.png               stance dan sentimen per video (dua panel)
     rq2_summary.json               ringkasan, metode terpilih, uji chi-square dan Cramer's V stance vs sentimen
 Topik dengan n < --min-n (bawaan 30) ditandai small_n; persentasenya kurang stabil.
 Topik OTHER (bukan pergeseran pekerjaan menurut 09) tetap ditulis di tabel, tetapi tidak masuk grafik
@@ -160,40 +163,136 @@ def pick_examples(table, per_cell, confidence_column):
     return pd.concat(rows)[columns].sort_values(["llm_topic_name", "stance"])
 
 
-def plot_stance_by_topic(table, path, method):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    data = table.loc[table["llm_topic_name"].ne(OTHER)].sort_values("net_stance")
-    labels = [f"{t}  (n={n}{', n kecil' if s else ''})" for t, n, s in
-              zip(data["llm_topic_name"], data["n"], data["small_n"])]
-    reject, neutral, accept = data["pct_menolak"].to_numpy(), data["pct_tidak_ada"].to_numpy(), data["pct_menerima"].to_numpy()
-    left = -(reject + neutral / 2)  # dipusatkan di tengah segmen netral
-    fig, ax = plt.subplots(figsize=(10, 0.42 * len(data) + 1.6))
-    y = np.arange(len(data))
-    segments = [("menolak", left, reject), ("tidak_ada", left + reject, neutral), ("menerima", left + reject + neutral, accept)]
-    for name, start, width in segments:
-        ax.barh(y, width, left=start, height=0.62, color=COLORS[name], edgecolor="white", linewidth=2,
-                label={"menolak": "Menolak/meragukan", "tidak_ada": "Tidak ada sikap", "menerima": "Menerima"}[name])
-        for yi, s, w in zip(y, start, width):
-            if w >= 7 and name != "tidak_ada":
-                ax.text(s + w / 2, yi, f"{w:.0f}%", ha="center", va="center", fontsize=8, color="white")
-    ax.axvline(0, color=TEXT_SECONDARY, linewidth=0.8)
-    ax.set_yticks(y, labels, fontsize=8.5, color=TEXT_PRIMARY)
-    ticks = np.arange(-100, 101, 25)
-    ax.set_xticks(ticks, [f"{abs(t)}%" for t in ticks], fontsize=8, color=TEXT_SECONDARY)
-    ax.set_xlim(-100, 100)
+STANCE_STYLE = {"order": ["menolak", "tidak_ada", "menerima"],
+                "names": {"menolak": "Menolak/meragukan", "tidak_ada": "Tidak ada sikap", "menerima": "Menerima"},
+                "colors": COLORS}
+SENTIMENT_STYLE = {"order": ["negatif", "netral", "positif"],
+                   "names": {"negatif": "Negatif", "netral": "Netral", "positif": "Positif"},
+                   "colors": {"negatif": COLORS["menolak"], "netral": COLORS["tidak_ada"],
+                              "positif": COLORS["menerima"]}}
+
+
+def _style_axis(ax, plt, data_len):
     for side in ("top", "right", "left"):
         ax.spines[side].set_visible(False)
     ax.spines["bottom"].set_color("#dddddd")
     ax.tick_params(axis="y", length=0)
     ax.grid(axis="x", color="#eeeeee", linewidth=0.6)
     ax.set_axisbelow(True)
-    ax.set_title(f"Stance terhadap narasi penggantian pekerjaan oleh AI, per topik\n"
-                 f"(dipusatkan pada 'tidak ada sikap'; diurutkan menurut net stance; metode: {method})",
-                 fontsize=10, color=TEXT_PRIMARY, loc="left")
-    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.06 if len(data) > 8 else -0.12), ncol=3,
+
+
+def _title(ax, title, subtitle):
+    ax.set_title(title, fontsize=10.5, color=TEXT_PRIMARY, loc="left", pad=22)
+    ax.text(0, 1.012, subtitle, transform=ax.transAxes, fontsize=8, color=TEXT_SECONDARY, va="bottom")
+
+
+def plot_diverging(table, path, style, title, subtitle, sort_by):
+    """Diverging stacked bar per topik: kelas kiri | tengah (dipusatkan di 0) | kelas kanan."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    left_name, mid_name, right_name = style["order"]
+    data = table.loc[table["llm_topic_name"].ne(OTHER)].sort_values(sort_by)
+    labels = [f"{t}  (n={n}{', n kecil' if s else ''})" for t, n, s in
+              zip(data["llm_topic_name"], data["n"], data["small_n"])]
+    left_w, mid_w, right_w = (data[f"pct_{k}"].to_numpy() for k in style["order"])
+    start = -(left_w + mid_w / 2)
+    fig, ax = plt.subplots(figsize=(10, 0.42 * len(data) + 1.9))
+    y = np.arange(len(data))
+    for name, begin, width in ((left_name, start, left_w), (mid_name, start + left_w, mid_w),
+                               (right_name, start + left_w + mid_w, right_w)):
+        ax.barh(y, width, left=begin, height=0.62, color=style["colors"][name], edgecolor="white", linewidth=2,
+                label=style["names"][name])
+        for yi, b, w in zip(y, begin, width):
+            if w >= 7:
+                ax.text(b + w / 2, yi, f"{w:.0f}%", ha="center", va="center", fontsize=8,
+                        color=TEXT_PRIMARY if name == mid_name else "white")
+    ax.axvline(0, color=TEXT_SECONDARY, linewidth=0.8)
+    ax.set_yticks(y, labels, fontsize=8.5, color=TEXT_PRIMARY)
+    ticks = np.arange(-100, 101, 25)
+    ax.set_xticks(ticks, [f"{abs(t)}%" for t in ticks], fontsize=8, color=TEXT_SECONDARY)
+    ax.set_xlim(-100, 100)
+    _style_axis(ax, plt, len(data))
+    _title(ax, title, subtitle)
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.05 if len(data) > 8 else -0.12), ncol=3,
               frameon=False, fontsize=8.5)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+
+
+def plot_stance_by_topic(table, path, method):
+    plot_diverging(table, path, STANCE_STYLE, "Stance terhadap narasi penggantian pekerjaan oleh AI, per topik",
+                   f"Dipusatkan pada 'tidak ada sikap'; diurutkan menurut net stance. Metode: {method}.",
+                   "net_stance")
+
+
+def plot_sentiment_by_topic(table, path, method):
+    data = table.assign(net_sentiment=table["pct_positif"] - table["pct_negatif"])
+    plot_diverging(data, path, SENTIMENT_STYLE, "Sentimen komentar per topik",
+                   f"Dipusatkan pada 'netral'; diurutkan menurut selisih positif dan negatif. Metode: {method}.",
+                   "net_sentiment")
+
+
+def _stacked(ax, names, rows, style, label_min=7):
+    """Bar 100% bertumpuk horizontal; rows = list of dict pct per kelas."""
+    y = np.arange(len(names))
+    left = np.zeros(len(names))
+    for key in style["order"]:
+        width = np.array([row[key] for row in rows], dtype=float)
+        ax.barh(y, width, left=left, height=0.62, color=style["colors"][key], edgecolor="white", linewidth=2,
+                label=style["names"][key])
+        for yi, l, w in zip(y, left, width):
+            if w >= label_min:
+                ax.text(l + w / 2, yi, f"{w:.0f}%", ha="center", va="center", fontsize=8,
+                        color=TEXT_PRIMARY if key == style["order"][1] else "white")
+        left += width
+    ax.set_yticks(y, names, fontsize=8.5, color=TEXT_PRIMARY)
+    ax.set_xlim(0, 100)
+    ax.set_xticks(np.arange(0, 101, 25), [f"{t}%" for t in range(0, 101, 25)], fontsize=8, color=TEXT_SECONDARY)
+
+
+def plot_accept_tone_by_topic(table, path, min_n):
+    """Komposisi sentimen di antara komentar yang MENERIMA narasi, per topik."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    accept = table.loc[table["stance"].eq("menerima") & table["llm_topic_name"].ne(OTHER)]
+    counts = pd.crosstab(accept["llm_topic_name"], accept["sentiment"]).reindex(
+        columns=SENTIMENT_LABELS, fill_value=0)
+    totals = counts.sum(axis=1)
+    pct = counts.div(totals, axis=0).mul(100)
+    order = pct.sort_values(["negatif", "positif"], ascending=[True, False]).index
+    names = [f"{t}  (n={totals[t]}{', n kecil' if totals[t] < min_n else ''})" for t in order]
+    fig, ax = plt.subplots(figsize=(10, 0.42 * len(order) + 1.9))
+    _stacked(ax, names, [pct.loc[t].to_dict() for t in order], SENTIMENT_STYLE)
+    _style_axis(ax, plt, len(order))
+    _title(ax, "Nada penerimaan: sentimen komentar yang menerima narasi penggantian, per topik",
+           "n = jumlah komentar 'menerima' pada topik itu; diurutkan menurut porsi negatif.")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.05 if len(order) > 8 else -0.12), ncol=3,
+              frameon=False, fontsize=8.5)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+
+
+def plot_by_video(stance_video, sentiment_video, path):
+    """Dua panel: stance dan sentimen per video (komentar job shift)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    order = stance_video.sort_values("n", ascending=True)["channel_title"].tolist()
+    fig, axes = plt.subplots(1, 2, figsize=(11, 0.55 * len(order) + 2.2), sharey=True)
+    for ax, frame, style, title in ((axes[0], stance_video, STANCE_STYLE, "Stance"),
+                                    (axes[1], sentiment_video, SENTIMENT_STYLE, "Sentimen")):
+        frame = frame.set_index("channel_title").loc[order]
+        names = [f"{v}  (n={n:,})".replace(",", ".") for v, n in zip(order, frame["n"])]
+        _stacked(ax, names, [{k: frame.loc[v, f"pct_{k}"] for k in style["order"]} for v in order], style)
+        _style_axis(ax, plt, len(order))
+        ax.set_title(title, fontsize=10, color=TEXT_PRIMARY, loc="left")
+        ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncol=3, frameon=False, fontsize=8.5)
+    fig.suptitle("Stance dan sentimen per video (komentar yang membahas pergeseran pekerjaan)",
+                 fontsize=10.5, color=TEXT_PRIMARY, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(path, dpi=200)
     plt.close(fig)
@@ -255,10 +354,10 @@ def run(args):
     sentiment_topic = distribution(table, "llm_topic_name", "sentiment", SENTIMENT_LABELS, args.min_n)
     stance_topic.to_csv(output / "stance_by_topic.csv", index=False, encoding="utf-8-sig")
     sentiment_topic.to_csv(output / "sentiment_by_topic.csv", index=False, encoding="utf-8-sig")
-    distribution(job, "channel_title", "stance", STANCE_LABELS, args.min_n).to_csv(
-        output / "stance_by_video.csv", index=False, encoding="utf-8-sig")
-    distribution(job, "channel_title", "sentiment", SENTIMENT_LABELS, args.min_n).to_csv(
-        output / "sentiment_by_video.csv", index=False, encoding="utf-8-sig")
+    stance_video = distribution(job, "channel_title", "stance", STANCE_LABELS, args.min_n)
+    sentiment_video = distribution(job, "channel_title", "sentiment", SENTIMENT_LABELS, args.min_n)
+    stance_video.to_csv(output / "stance_by_video.csv", index=False, encoding="utf-8-sig")
+    sentiment_video.to_csv(output / "sentiment_by_video.csv", index=False, encoding="utf-8-sig")
 
     crosstab = pd.crosstab(job["stance"], job["sentiment"]).reindex(
         index=STANCE_LABELS, columns=SENTIMENT_LABELS, fill_value=0)
@@ -270,6 +369,9 @@ def run(args):
         output / "examples.csv", index=False, encoding="utf-8-sig")
     plot_stance_by_topic(stance_topic, output / "fig_stance_by_topic.png", stance_col.removesuffix("_label"))
     plot_crosstab(crosstab, output / "fig_stance_x_sentiment.png")
+    plot_sentiment_by_topic(sentiment_topic, output / "fig_sentiment_by_topic.png", sentiment_col.removesuffix("_label"))
+    plot_accept_tone_by_topic(table, output / "fig_accept_tone_by_topic.png", args.min_n)
+    plot_by_video(stance_video, sentiment_video, output / "fig_by_video.png")
 
     overall = {name: frame[col].value_counts().reindex(labels, fill_value=0).to_dict()
                for name, frame, col, labels in (("stance_job_shift", job, "stance", STANCE_LABELS),
