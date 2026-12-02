@@ -27,6 +27,7 @@ import re
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -206,6 +207,32 @@ def evaluate_methods(predictions, gold, methods, labels, split="test"):
                      "accuracy": result["accuracy"], "macro_f1": result["macro_f1"],
                      **{f"f1_{label}": result["per_class"][label]["f1"] for label in labels}})
     return report, pd.DataFrame(rows)
+
+
+OFFSET_GRID = [round(x, 2) for x in np.arange(-1.5, 1.51, 0.25)]
+
+
+def tune_offsets(probs, gold, labels):
+    """Kalibrasi: cari pergeseran log-probabilitas per kelas (kelas pertama = 0) yang memaksimalkan
+    macro-F1 pada data dev. Mengoreksi model yang terlalu sering/jarang memilih satu kelas.
+    Seri diputus ke pergeseran terkecil. Mengembalikan (offsets per label, macro-F1 dev)."""
+    from sklearn.metrics import f1_score
+    logp = np.log(np.clip(np.asarray(probs, dtype=float), 1e-9, 1.0))
+    gold = list(gold)
+    best_key, best = None, None
+    for first in OFFSET_GRID:
+        for second in OFFSET_GRID:
+            offsets = np.array([0.0, first, second])
+            pred = np.array(labels)[(logp + offsets).argmax(axis=1)]
+            key = (f1_score(gold, pred, labels=labels, average="macro", zero_division=0), -abs(first) - abs(second))
+            if best_key is None or key > best_key:
+                best_key, best = key, offsets
+    return dict(zip(labels, best.tolist())), round(float(best_key[0]), 4)
+
+
+def apply_offsets(probs, offsets, labels):
+    logp = np.log(np.clip(np.asarray(probs, dtype=float), 1e-9, 1.0))
+    return np.array(labels)[(logp + np.array([offsets[label] for label in labels])).argmax(axis=1)]
 
 
 def write_json(path, data):

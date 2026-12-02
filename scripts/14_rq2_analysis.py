@@ -42,7 +42,7 @@ from label_text import (  # noqa: E402
 
 OTHER = "OTHER"
 STANCE_FALLBACK = ["llm_fewshot_label", "llm_zeroshot_label", "nli_label"]
-SENTIMENT_FALLBACK = ["roberta_label", "vader_label"]
+SENTIMENT_FALLBACK = ["llm_fewshot_label", "llm_zeroshot_label", "roberta_cal_label", "roberta_label", "vader_label"]
 # palet diverging (biru = menerima, merah = menolak, abu-abu netral di tengah); teks memakai tinta teks
 COLORS = {"menolak": "#ec4647", "tidak_ada": "#cfcfcf", "menerima": "#257de0"}
 TEXT_PRIMARY, TEXT_SECONDARY = "#191919", "#666666"
@@ -50,14 +50,16 @@ TEXT_PRIMARY, TEXT_SECONDARY = "#191919", "#666666"
 
 def pick_method(folder, requested, fallback, predictions):
     summary = json.loads((folder / "run_summary.json").read_text(encoding="utf-8"))
-    available = [m for m in fallback if m in predictions]
+    # hanya metode yang punya label untuk SEMUA komentar (run --subset/--llm-subset gold tidak lengkap)
+    available = [m for m in fallback if m in predictions and predictions[m].notna().all()]
     if requested != "auto":
         column = requested if requested.endswith("_label") else f"{requested}_label"
-        if column not in predictions:
-            raise ValueError(f"Metode {requested} tidak ada di {folder.name} (tersedia: {', '.join(available)}).")
+        if column not in available:
+            raise ValueError(f"Metode {requested} tidak tersedia lengkap di {folder.name} "
+                             f"(tersedia: {', '.join(available) or '-'}).")
         return column, "dipilih manual"
     evaluation = summary.get("evaluation_test") or {}
-    scored = {m: r["macro_f1"] for m, r in evaluation.items() if m in predictions}
+    scored = {m: r["macro_f1"] for m, r in evaluation.items() if m in available}
     if scored:
         best = max(scored, key=scored.get)
         return best, f"macro-F1 test tertinggi ({scored[best]})"
@@ -72,6 +74,15 @@ def latest_full_stance_run():
                   if (f / "SUCCESS").is_file() and "(all)" in (f / "SUCCESS").read_text(encoding="utf-8"))
     if not runs:
         raise ValueError("Belum ada run skrip 13 pada semua komentar. Jalankan 13_stance.py tanpa --subset gold.")
+    return runs[-1]
+
+
+def latest_full_sentiment_run():
+    """Run sentiment_tk3_* terbaru yang selesai dan bukan run LLM khusus komentar gold."""
+    runs = sorted(f for f in PROCESSED.glob("sentiment_tk3_*")
+                  if (f / "SUCCESS").is_file() and "(llm gold)" not in (f / "SUCCESS").read_text(encoding="utf-8"))
+    if not runs:
+        raise ValueError("Belum ada run skrip 12 yang lengkap. Jalankan 12_sentiment.py (tanpa --llm-subset gold).")
     return runs[-1]
 
 
@@ -218,7 +229,7 @@ def plot_crosstab(crosstab, path):
 def run(args):
     corpus, lineage = load_corpus(args.input, args.validation, args.llm_run, args.variant)
     stance_dir = (args.stance or latest_full_stance_run()).resolve()
-    sentiment_dir = (args.sentiment or latest_run(PROCESSED / "sentiment_tk3", "SUCCESS")).resolve()
+    sentiment_dir = (args.sentiment or latest_full_sentiment_run()).resolve()
     stance = pd.read_parquet(stance_dir / "stance_predictions.parquet")
     sentiment = pd.read_parquet(sentiment_dir / "sentiment_predictions.parquet")
     for name, frame, folder in (("stance", stance, stance_dir), ("sentimen", sentiment, sentiment_dir)):
@@ -228,10 +239,13 @@ def run(args):
     stance_col, stance_why = pick_method(stance_dir, args.stance_method, STANCE_FALLBACK, stance)
     sentiment_col, sentiment_why = pick_method(sentiment_dir, args.sentiment_method, SENTIMENT_FALLBACK, sentiment)
     confidence_col = stance_col.replace("_label", "_confidence")
-    keep = ["comment_id", stance_col] + ([confidence_col] if confidence_col in stance else [])
-    table = (corpus.merge(stance[keep], on="comment_id", validate="one_to_one")
-             .merge(sentiment[["comment_id", sentiment_col]], on="comment_id", validate="one_to_one")
-             .rename(columns={stance_col: "stance", sentiment_col: "sentiment"}))
+    # ganti nama sebelum merge: stance dan sentimen bisa memakai nama metode yang sama (mis. llm_zeroshot_label)
+    stance_part = stance[["comment_id", stance_col]].rename(columns={stance_col: "stance"})
+    if confidence_col in stance:
+        stance_part["stance_confidence"] = stance[confidence_col].to_numpy()
+    sentiment_part = sentiment[["comment_id", sentiment_col]].rename(columns={sentiment_col: "sentiment"})
+    table = (corpus.merge(stance_part, on="comment_id", validate="one_to_one")
+             .merge(sentiment_part, on="comment_id", validate="one_to_one"))
     missing = int(table["stance"].isna().sum() + table["sentiment"].isna().sum())
     table = table.dropna(subset=["stance", "sentiment"])
     job = table.loc[table["llm_is_job_shift"]]
@@ -252,7 +266,7 @@ def run(args):
     pd.concat({"n": crosstab, "pct_baris": row_pct}, axis=1).to_csv(output / "stance_x_sentiment.csv", encoding="utf-8-sig")
     combination_by_topic(table, args.min_n).to_csv(output / "stance_x_sentiment_by_topic.csv", index=False,
                                                    encoding="utf-8-sig")
-    pick_examples(job, args.examples, confidence_col if confidence_col in table else None).to_csv(
+    pick_examples(job, args.examples, "stance_confidence" if "stance_confidence" in table else None).to_csv(
         output / "examples.csv", index=False, encoding="utf-8-sig")
     plot_stance_by_topic(stance_topic, output / "fig_stance_by_topic.png", stance_col.removesuffix("_label"))
     plot_crosstab(crosstab, output / "fig_stance_x_sentiment.png")
