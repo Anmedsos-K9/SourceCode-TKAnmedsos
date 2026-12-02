@@ -1,29 +1,16 @@
-'''
-Jalankan BERTopic pada dataset_tk3 (skrip 06, lolos validasi skrip 07) dan ekspor lembar kodebook topik.
-Teks dasar disiapkan oleh scripts/topic_text.py. Untuk BERTopic, nama sumber dihapus
-dan singkatan diperluas sebelum embedding. Bentuk jamak disatukan untuk kata kunci.
+r'''
+Pemodelan topik BERTopic pada dataset_tk3 (keluaran skrip 06, lolos validasi skrip 07).
 
-Cara run (Windows PowerShell, dari folder SourceCode-TKAnmedsos), setelah skrip 06 dan 07:
-    python ./scripts/08_bertopic.py
-    Hasil masuk ke folder baru data/processed/bertopic_tk3_<waktu UTC>; run lama tidak ditimpa.
-    --output mengganti nama dasar folder (penanda waktu tetap ditambahkan).
-    --input bawaan run dataset terbaru yang selesai; --validation bawaan <input>/hasil_validasi_tk3.json
+Cara run (dari folder SourceCode-TKAnmedsos):
+    python .\scripts\08_bertopic.py
 
-Paket berat dan model disimpan di folder proyek (lihat pylibs dan models di bawah SourceCode-TKAnmedsos).
-Pilihan penting:
-    --embedder st            sentence-transformers (default, perlu unduh model dari Hugging Face)
-    --batch-size 8           batch embedding (bawaan 8); turunkan ke 4 atau 2 jika masih kehabisan memori
-    --max-seq-length 256     batas token per komentar (bawaan 256)
-    --embedder tfidf         hanya untuk uji alur tanpa internet; kualitas topik TIDAK representatif
-    --min-cluster-size 20    ukuran klaster minimum HDBSCAN (parameter yang paling perlu disetel)
-    --reduce-outliers        pindahkan komentar outlier (topik -1) ke topik terdekat
-    --keep-ids FILE          hanya komentar di FILE (kolom comment_id), mis. in_scope_comment_ids.csv dari skrip 10
-                             untuk analisis sensitivitas; pakai folder --output baru
-    --representation         cara memilih kata kunci topik; tidak mengubah anggota topik:
-        keybert-mmr (bawaan)  KeyBERTInspired lalu MMR (--mmr-diversity, bawaan 0.3)
-        keybert               KeyBERTInspired saja
-        ctfidf                c-TF-IDF saja
-    c-TF-IDF selalu memakai reduce_frequent_words=True agar kata umum di semua topik tidak mendominasi.
+Hasil: data/processed/bertopic_tk3_<waktu UTC>/ (topic_codebook.csv, doc_topics.parquet, embeddings.npy,
+run_summary.json). Opsi penting:
+    --min-cluster-size 20     ukuran klaster minimum HDBSCAN
+    --representation          keybert-mmr (bawaan) | keybert | ctfidf; hanya mengubah kata kunci
+    --batch-size 8            turunkan jika memori tidak cukup
+    --reduce-outliers         pindahkan outlier (-1) ke topik terdekat (tidak dipakai di laporan)
+    --embedder tfidf          uji alur tanpa model embedding; hasil tidak untuk analisis
 '''
 import argparse
 import json
@@ -35,8 +22,7 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-# Paket berat (torch, transformers, bertopic, dst.) boleh dipasang ke folder proyek (drive D) dengan
-# pip --target; model embedding diunduh ke folder models. Paket yang sudah ada di Python global tetap dipakai.
+# pylibs: paket opsional yang dipasang dengan pip --target; models: cache model embedding
 LIB_DIR = ROOT / "pylibs"
 MODEL_DIR = ROOT / "models"
 if LIB_DIR.is_dir():
@@ -58,11 +44,10 @@ def compute_embeddings(docs, args, output):
     if args.embedder == "st":
         from sentence_transformers import SentenceTransformer
         model = SentenceTransformer(args.st_model, cache_folder=str(MODEL_DIR))
-        # Batch kecil dan panjang teks dibatasi agar tidak kehabisan RAM (memori attention tumbuh dengan batch x panjang^2).
         model.max_seq_length = min(args.max_seq_length, model.max_seq_length)
         embeddings = np.asarray(model.encode(docs, batch_size=args.batch_size, show_progress_bar=True,
                                              normalize_embeddings=True))
-        np.save(cache, embeddings)  # tersimpan di folder hasil (drive D)
+        np.save(cache, embeddings)
         return embeddings, model
     from sklearn.decomposition import TruncatedSVD
     from sklearn.feature_extraction.text import TfidfVectorizer
@@ -86,20 +71,18 @@ def build_model(args, embedding_model):
                             metric="euclidean", cluster_selection_method="eom", prediction_data=True)
     vectorizer = CountVectorizer(stop_words="english", ngram_range=(1, 2), min_df=args.min_df,
                                  max_df=0.5, token_pattern=TOPIC_TOKEN_PATTERN)
-    # Kata kunci dihitung SETELAH klaster terbentuk; pilihan di bawah tidak mengubah anggota topik.
+    # representasi hanya memengaruhi kata kunci, bukan anggota topik
     representation = None
     if args.representation in ("keybert", "keybert-mmr") and embedding_model is not None:
         from bertopic.representation import KeyBERTInspired, MaximalMarginalRelevance
-        # KeyBERTInspired: urutkan kandidat kata kunci menurut kedekatan makna dengan komentar topik.
         representation = KeyBERTInspired(random_state=SEED)
         if args.representation == "keybert-mmr":
-            # MMR: buang kata kunci yang nyaris sama maknanya dengan kata kunci yang sudah terpilih.
             representation = [KeyBERTInspired(top_n_words=30, random_state=SEED),
                               MaximalMarginalRelevance(diversity=args.mmr_diversity, top_n_words=10)]
     elif args.representation != "ctfidf":
         print("Model embedding tidak tersedia (--embedder tfidf); kata kunci memakai c-TF-IDF.")
     from bertopic.vectorizers import ClassTfidfTransformer
-    # reduce_frequent_words: kata yang sering muncul di semua topik (people, work, time) diberi bobot lebih kecil.
+    # kurangi bobot kata yang umum di semua topik
     ctfidf_model = ClassTfidfTransformer(reduce_frequent_words=True)
     model = BERTopic(
         embedding_model=embedding_model, umap_model=umap_model, hdbscan_model=hdbscan_model,
@@ -186,7 +169,6 @@ def run(args):
     sheet = codebook(model, corpus, docs, topics, embeddings)
     sheet.to_csv(output / "topic_codebook.csv", index=False, encoding="utf-8-sig")
 
-    # teks ikut disimpan agar notebook tampilan tidak perlu membaca ulang dataset_tk3
     keep = ["comment_id", "video_id", "comment_type", "published_at", "published_month_utc",
             "relevance_confidence", *FRAME_COLUMNS, "text_clean", "text_model", "parent_text_model", "word_count_model"]
     assignments = corpus[keep].copy()
