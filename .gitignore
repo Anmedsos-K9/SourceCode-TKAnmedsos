@@ -245,3 +245,6 @@ __marimo__/
 Thumbs.db
 
 .vscode/
+
+# topic modeling
+models/

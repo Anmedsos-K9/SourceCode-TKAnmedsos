@@ -1,12 +1,6 @@
-r'''
-Periksa keluaran skrip 06 dan buat ringkasan untuk Subbab 4.1.
-
-Jalankan dari folder utama proyek di PowerShell:
+'''
+run:
     .\env\Scripts\python.exe .\scripts\07_validate_dataset.py
-
-Input bawaan: data/processed/data_tk3.
-Output bawaan: hasil_validasi_tk3.json di folder input.
-Gunakan --input untuk dataset lain dan --output untuk nama laporan baru.
 '''
 
 import argparse
@@ -16,9 +10,10 @@ from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from run_paths import resolve_dataset_run
+
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_INPUT = ROOT / "data" / "processed" / "data_tk3"
 INTERIM_ROOT = ROOT / "data" / "interim"
 BOOLEAN = {"True": True, "False": False}
 REVIEW_DECISIONS = {"eligible", "exclude", "context_only", "uncertain"}
@@ -256,12 +251,13 @@ def validate(folder, interim_root):
 
 def main():
     parser = argparse.ArgumentParser(description="Periksa hasil skrip 06 dan buat ringkasan untuk Subbab 4.1.")
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Folder keluaran skrip 06.")
+    parser.add_argument("--input", type=Path, help="Folder keluaran skrip 06. Bawaan: run terbaru yang selesai.")
     parser.add_argument("--output", type=Path, help="Lokasi file JSON baru. Bawaan: hasil_validasi_tk3.json.")
     args = parser.parse_args()
-    output = args.output or args.input / "hasil_validasi_tk3.json"
     try:
-        report = validate(args.input, INTERIM_ROOT)
+        source = resolve_dataset_run(args.input)
+        output = args.output or source / "hasil_validasi_tk3.json"
+        report = validate(source, INTERIM_ROOT)
         with output.open("x", encoding="utf-8") as file:
             json.dump(report, file, ensure_ascii=False, indent=2)
             file.write("\n")

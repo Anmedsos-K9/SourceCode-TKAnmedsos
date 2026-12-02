@@ -1,14 +1,13 @@
-'''
-Cara run (Windows PowerShell):
-    .\env\Scripts\python.exe .\scripts\06_prepare_dataset.py --output .\data\processed\data_tk3
-'''
+
+#Cara run (Windows PowerShell):
+#    .\env\Scripts\python.exe .\scripts\06_prepare_dataset.py
+
 import argparse
 import json
 from pathlib import Path
 
+from run_paths import DEFAULT_INPUT, PROCESSED, versioned_output
 
-ROOT = Path(__file__).resolve().parents[1]
-PROCESSED = ROOT / "data" / "processed"
 VIDEO_IDS = ("5dZ_lvDgevk", "IqwSb2hO1jE", "Lf5oqGOCRCM")
 FRAMES = ["replacement", "use_at_work", "skills", "capability", "augmentation", "transformation"]
 CONFIGURATION = {
@@ -115,7 +114,7 @@ def build_dataset(output):
         "dataset_tk3": dataset,
         "sampel_validasi_tk3": validation,
     }
-    output.mkdir(parents=True, exist_ok=False)
+    output = versioned_output(output)
     for name, frame in artifacts.items():
         parquet_path = output / f"{name}.parquet"
         frame.to_parquet(parquet_path, index=False)
@@ -144,8 +143,8 @@ def main():
         description="Periksa dan gabungkan tiga keluaran processed TK 3 yang sudah tersedia."
     )
     parser.add_argument(
-        "--output", type=Path, required=True,
-        help="Folder hasil baru, misalnya data/processed/tk3_local.",
+        "--output", type=Path, default=DEFAULT_INPUT,
+        help="Nama dasar folder hasil. Penanda waktu UTC ditambahkan otomatis.",
     )
     args = parser.parse_args()
     try:

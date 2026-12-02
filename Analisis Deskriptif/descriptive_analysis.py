@@ -1,23 +1,20 @@
-r'''
-Analisis deskriptif dataset TK 3 yang dihasilkan skrip 06.
+# Run:
+#     .\env\Scripts\python.exe ".\Analisis Deskriptif\descriptive_analysis.py"
 
-Jalankan dari folder utama proyek di PowerShell:
-    .\env\Scripts\python.exe ".\Analisis Deskriptif\descriptive_analysis.py"
-
-Gunakan --input untuk memilih folder keluaran skrip 06 yang berbeda.
-Gunakan --output untuk memilih folder hasil baru. Secara bawaan hasil
-disimpan di subfolder deskriptif pada folder input.
-'''
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import pandas as pd
 
 
-DEFAULT_INPUT = Path(__file__).resolve().parents[1] / "data" / "processed" / "data_tk3"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from run_paths import PROCESSED, resolve_dataset_run, versioned_output  # noqa: E402
+
+
 INPUT_COLUMNS = [
     "video_id", "comment_id", "channel_title", "comment_type", "published_at",
     "video_published_at", "relevance_confidence",
@@ -202,7 +199,7 @@ def run(source, output):
     profile, exclusions, monthly = summarize(dataset, summary)
     frames = summarize_frames(dataset, profile, summary["configuration"]["frames"])
     four_weeks = summarize_first_four_weeks(dataset)
-    output.mkdir(parents=True, exist_ok=False)
+    output = versioned_output(output)
     for filename, table in {
         "profil_dataset.csv": profile,
         "alasan_eksklusi.csv": exclusions,
@@ -232,15 +229,12 @@ def run(source, output):
 
 def main():
     parser = argparse.ArgumentParser(description="Buat tabel dan grafik deskriptif dataset TK 3.")
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT,
-                        help="Folder keluaran skrip 06. Bawaan: data/processed/data_tk3.")
-    parser.add_argument("--output", type=Path,
-                        help="Folder hasil baru. Bawaan: subfolder deskriptif pada folder input.")
+    parser.add_argument("--input", type=Path, help="Folder keluaran skrip 06. Bawaan: run terbaru yang selesai.")
+    parser.add_argument("--output", type=Path, default=PROCESSED / "deskriptif",
+                        help="Nama dasar folder hasil. Penanda waktu UTC ditambahkan otomatis.")
     args = parser.parse_args()
-    source = args.input.resolve()
-    output = args.output.resolve() if args.output else source / "deskriptif"
     try:
-        run(source, output)
+        run(resolve_dataset_run(args.input), args.output)
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, f"Analisis deskriptif gagal: {error}\n")
 

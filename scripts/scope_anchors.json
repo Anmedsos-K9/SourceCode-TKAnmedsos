@@ -1,0 +1,79 @@
+{
+  "_note": "Anchor kalimat untuk skrip 10_scope_topics.py. Ditulis dari definisi frame di proposal dan batas cakupan riset (pergeseran pekerjaan akibat AI), bukan dari pola regex cleaning_rules.py. Setiap famili berisi jumlah kalimat yang sama dan jumlah famili in/out sama, agar skor maksimum tidak condong ke salah satu sisi. Ubah kalimat di sini, bukan di kode; isi file ini ikut dicatat (sha256) di run_summary.json.",
+  "in_scope": {
+    "replacement": [
+      "AI is going to replace workers and many people will lose their jobs.",
+      "AI won't actually replace people's jobs; human workers will still be needed.",
+      "The company laid off hundreds of employees and replaced them with AI and automation.",
+      "If AI takes away jobs, people will need universal basic income or another way to earn a living."
+    ],
+    "use_at_work": [
+      "I use AI tools at my job every day to get my work done faster.",
+      "At my company we started using AI to write reports and answer customers.",
+      "As a programmer I use AI to write and review code at work.",
+      "My manager wants everyone on the team to use AI in their daily tasks."
+    ],
+    "skills": [
+      "Workers will need to learn new skills and retrain to stay employed in the age of AI.",
+      "Junior and entry-level positions are disappearing, so young people cannot gain work experience.",
+      "Students should choose careers that AI cannot easily automate.",
+      "People who rely on AI at work will slowly lose their own professional skills."
+    ],
+    "capability": [
+      "AI is not reliable enough yet to do a professional's job without mistakes.",
+      "AI can already do the work of a junior employee in a fraction of the time.",
+      "Because AI makes errors, companies still need humans to check its work.",
+      "AI can only handle the simple repetitive parts of my job, not the complex ones."
+    ],
+    "augmentation": [
+      "AI is a tool that helps workers be more productive rather than replacing them.",
+      "One worker using AI can now do the work that used to need a whole team.",
+      "AI takes over the boring parts of the job so people can focus on the important work.",
+      "Professionals who use AI as an assistant will outperform those who do not."
+    ],
+    "transformation": [
+      "Like the industrial revolution, AI will eliminate some jobs and create new kinds of jobs.",
+      "AI will change how work is organized and what jobs look like in the future.",
+      "New professions will appear because of AI that we cannot imagine today.",
+      "Whole industries will be restructured as AI changes the way work is done."
+    ]
+  },
+  "off_scope": {
+    "overpromise_bubble": [
+      "The AI bubble is going to burst; these companies are wildly overvalued.",
+      "AI companies are burning money and still have not made a profit.",
+      "The AI hype is just marketing by tech CEOs to attract investors.",
+      "Data centers cost billions and the investment will never pay off."
+    ],
+    "model_quality": [
+      "Language models hallucinate and make up facts all the time.",
+      "LLMs just predict the next word; they do not really understand anything.",
+      "The chatbot gave me a wrong answer when I asked it a simple question.",
+      "These models are trained on internet data and repeat its errors."
+    ],
+    "video_and_guest": [
+      "Great interview, the guest made some really good points.",
+      "The host kept interrupting and did not let him finish his answer.",
+      "This documentary was well made and worth watching.",
+      "I disagree with the argument the guest made in this video."
+    ],
+    "general_politics": [
+      "The government is corrupt and politicians only serve the rich.",
+      "The election showed how divided the country has become.",
+      "China and the United States are racing for technological dominance.",
+      "Politicians on both sides keep lying to the public."
+    ],
+    "agi_and_future_of_ai": [
+      "Artificial general intelligence will soon surpass human intelligence.",
+      "AI could become conscious and decide that humans are a threat.",
+      "Quantum computing will make AI exponentially more powerful.",
+      "Superintelligent AI is an existential risk to humanity."
+    ],
+    "religion_and_philosophy": [
+      "Only God can create life; machines will never have a soul.",
+      "This is a sign of the end times described in the Bible.",
+      "What does it even mean to be human if machines can think?",
+      "Humanity has lost its way and turned away from faith."
+    ]
+  }
+}
