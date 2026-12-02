@@ -19,6 +19,11 @@ Pilihan penting:
     --reduce-outliers        pindahkan komentar outlier (topik -1) ke topik terdekat
     --keep-ids FILE          hanya komentar di FILE (kolom comment_id), mis. in_scope_comment_ids.csv dari skrip 10
                              untuk analisis sensitivitas; pakai folder --output baru
+    --representation         cara memilih kata kunci topik; tidak mengubah anggota topik:
+        keybert-mmr (bawaan)  KeyBERTInspired lalu MMR (--mmr-diversity, bawaan 0.3)
+        keybert               KeyBERTInspired saja
+        ctfidf                c-TF-IDF saja
+    c-TF-IDF selalu memakai reduce_frequent_words=True agar kata umum di semua topik tidak mendominasi.
 '''
 import argparse
 import json
@@ -81,13 +86,24 @@ def build_model(args, embedding_model):
                             metric="euclidean", cluster_selection_method="eom", prediction_data=True)
     vectorizer = CountVectorizer(stop_words="english", ngram_range=(1, 2), min_df=args.min_df,
                                  max_df=0.5, token_pattern=TOPIC_TOKEN_PATTERN)
+    # Kata kunci dihitung SETELAH klaster terbentuk; pilihan di bawah tidak mengubah anggota topik.
     representation = None
-    if args.representation == "keybert" and embedding_model is not None:
-        from bertopic.representation import KeyBERTInspired
-        representation = KeyBERTInspired()
+    if args.representation in ("keybert", "keybert-mmr") and embedding_model is not None:
+        from bertopic.representation import KeyBERTInspired, MaximalMarginalRelevance
+        # KeyBERTInspired: urutkan kandidat kata kunci menurut kedekatan makna dengan komentar topik.
+        representation = KeyBERTInspired(random_state=SEED)
+        if args.representation == "keybert-mmr":
+            # MMR: buang kata kunci yang nyaris sama maknanya dengan kata kunci yang sudah terpilih.
+            representation = [KeyBERTInspired(top_n_words=30, random_state=SEED),
+                              MaximalMarginalRelevance(diversity=args.mmr_diversity, top_n_words=10)]
+    elif args.representation != "ctfidf":
+        print("Model embedding tidak tersedia (--embedder tfidf); kata kunci memakai c-TF-IDF.")
+    from bertopic.vectorizers import ClassTfidfTransformer
+    # reduce_frequent_words: kata yang sering muncul di semua topik (people, work, time) diberi bobot lebih kecil.
+    ctfidf_model = ClassTfidfTransformer(reduce_frequent_words=True)
     model = BERTopic(
         embedding_model=embedding_model, umap_model=umap_model, hdbscan_model=hdbscan_model,
-        vectorizer_model=vectorizer, representation_model=representation,
+        vectorizer_model=vectorizer, ctfidf_model=ctfidf_model, representation_model=representation,
         top_n_words=10, calculate_probabilities=False, verbose=True,
     )
     return model, vectorizer
@@ -224,7 +240,9 @@ def main():
     parser.add_argument("--min-samples", type=int, default=10)
     parser.add_argument("--n-neighbors", type=int, default=15)
     parser.add_argument("--min-df", type=int, default=5)
-    parser.add_argument("--representation", choices=["ctfidf", "keybert"], default="ctfidf")
+    parser.add_argument("--representation", choices=["keybert-mmr", "keybert", "ctfidf"], default="keybert-mmr",
+                        help="Cara memilih kata kunci topik (tidak mengubah anggota topik).")
+    parser.add_argument("--mmr-diversity", type=float, default=0.3)
     parser.add_argument("--reduce-outliers", action="store_true")
     parser.add_argument("--save-model", action="store_true")
     parser.add_argument("--keep-ids", type=Path, help="CSV dengan kolom comment_id; hanya komentar ini yang dimodelkan.")
