@@ -1,43 +1,23 @@
 r'''
-Pemodelan topik pergeseran pekerjaan akibat AI dengan panggilan API LLM (OpenAI / ChatGPT API), pembanding BERTopic (skrip 08).
-Data = dataset_tk3 (skrip 06) yang lolos validasi skrip 07; teks disiapkan oleh scripts/topic_text.py.
+Pemodelan topik dengan LLM (OpenAI API) pada dataset_tk3, sebagai pembanding BERTopic (skrip 08).
 
-Tahap (jalankan berurutan, tiap tahap bisa dilanjutkan jika terhenti karena ada cache):
-    discover     LLM mengusulkan topik secara induktif dari sampel komentar (tanpa kategori awal).
-    consolidate  LLM menggabungkan usulan menjadi kodebook (nama, definisi, batas termasuk/bukan).
-                 Kodebook dipakai apa adanya oleh assign (tanpa penyuntingan manual).
-    assign       LLM menempatkan setiap komentar ke satu topik kodebook (atau OTHER).
-    compare      Bandingkan hasil LLM dengan BERTopic (NMI, ARI, tabel silang).
-    all          discover -> consolidate -> assign -> compare (compare hanya jika --bertopic diberikan).
+Tahap:
+    discover     usulan topik dari sampel komentar
+    consolidate  gabungkan usulan menjadi kodebook (nama, definisi, kriteria)
+    assign       beri satu topik kodebook atau OTHER pada setiap komentar
+    compare      bandingkan dengan BERTopic (NMI, ARI, tabel silang)
+    all          semua tahap berurutan (bawaan)
 
-Cara run (Windows PowerShell, dari folder SourceCode-TKAnmedsos). Isi OPENAI_API_KEY=... di file .env:
-    python .\scripts\09_llm_topics.py            (sama dengan 'all')
-  atau per tahap:
-    python .\scripts\09_llm_topics.py discover
-    python .\scripts\09_llm_topics.py consolidate
+Cara run (dari folder SourceCode-TKAnmedsos; isi OPENAI_API_KEY di .env):
+    python .\scripts\09_llm_topics.py
     python .\scripts\09_llm_topics.py assign --sample 300 --dry-run
-    python .\scripts\09_llm_topics.py assign --sample 300 --variant definitions
-    python .\scripts\09_llm_topics.py compare
 
-Versi folder hasil:
-    'all' dan 'discover' selalu membuat folder baru data/processed/llm_tk3_<waktu UTC>; run lama tidak ditimpa.
-    consolidate, assign, compare otomatis melanjutkan run llm_tk3_* terbaru yang punya hasil tahap sebelumnya.
-    --run FOLDER          lanjutkan run tertentu (mis. run lama data/processed/llm_run1_tk3)
-    --reuse-cache FOLDER  run baru, tetapi jawaban API yang sudah tersimpan di FOLDER dipakai ulang (tanpa biaya)
-    --output              nama dasar folder (bawaan data/processed/llm_tk3)
-    --bertopic            bawaan: run bertopic_tk3_* terbaru dari skrip 08
-    Di dalam satu run, tahap yang diulang dengan pengaturan berbeda (model, prompt, kodebook) ditolak; buat run baru.
-    compare ditulis ke subfolder compare_<nama run BERTopic>, jadi perbandingan dengan run BERTopic lain tidak saling timpa.
-
-Varian prompt untuk tahap assign (--variant): definitions | fewshot | reasoned.
-Folder --output sengaja boleh dipakai ulang (berbeda dari script lain) agar proses mahal ini bisa dilanjutkan.
-Reprodusibilitas: setiap jawaban API disimpan di calls_<tahap>.jsonl dengan kunci hash (model, prompt, input).
-Menjalankan ulang dengan folder yang sama membaca cache sehingga hasilnya identik; simpan file calls_*.jsonl
-bersama hasil. Hash kodebook dan prompt dicatat di usage.json.
---mock menjalankan seluruh alur tanpa API (hanya untuk menguji alur kode).
---keep-ids FILE membatasi ke komentar di FILE (mis. in_scope_comment_ids.csv dari skrip 10) untuk analisis
-sensitivitas; pakai folder --output baru agar cache tidak tercampur.
-Hasil 08 dan 09 tidak digabung: keduanya metode terpisah, dibandingkan di tahap compare dan skrip 10.
+Hasil: data/processed/llm_tk3_<waktu UTC>/. Jawaban API disimpan di calls_<tahap>.jsonl sehingga run
+ulang pada folder yang sama memberi hasil identik. Opsi penting:
+    --run FOLDER          lanjutkan run tertentu
+    --reuse-cache FOLDER  run baru dengan memakai ulang jawaban API dari FOLDER
+    --variant             definitions (bawaan) | fewshot | reasoned
+    --mock                uji alur tanpa API
 '''
 import argparse
 import concurrent.futures
@@ -169,13 +149,12 @@ def assign_tool(valid_topics, reasoned):
 
 class RealClient:
     """Klien OpenAI (ChatGPT API) via Responses API dengan function calling yang dipaksa."""
-    REASONING_HEADROOM = 16000  # token penalaran model reasoning ikut dihitung di max_output_tokens
+    REASONING_HEADROOM = 16000  # cadangan token penalaran di max_output_tokens
 
     def __init__(self, temperature, reasoning_effort=None):
         import openai
         from dotenv import load_dotenv
 
-        # Membaca konfigurasi dari file .env di folder utama (sama seperti script 01-03).
         load_dotenv(ROOT / ".env")
         api_key = os.getenv("OPENAI_API_KEY", "").strip()
         if not api_key:
@@ -204,7 +183,7 @@ class RealClient:
                 dropped = next((k for k in ("temperature", "reasoning") if k in kwargs and k in message), None)
                 if dropped is None:
                     raise
-                kwargs.pop(dropped)  # model tidak mendukung parameter ini; ulangi tanpanya
+                kwargs.pop(dropped)  # parameter tidak didukung model
         call = next((item for item in response.output if item.type == "function_call"), None)
         if call is None:
             raise ValueError(f"Respons tanpa function_call (status={response.status}, "
@@ -322,7 +301,7 @@ def sha256_text(text):
 
 
 def check_settings(args, name, settings):
-    """Tolak mengulang tahap di run yang sama dengan pengaturan berbeda (hasil lama akan tertimpa)."""
+    """Tolak mengulang tahap pada run yang sama dengan pengaturan berbeda."""
     path = args.output / "usage.json"
     if not path.is_file():
         return
@@ -589,7 +568,6 @@ def main():
               "assign": stage_assign, "compare": stage_compare}
     name = args.stage
     try:
-        # run BERTopic pembanding
         try:
             args.bertopic = latest_run(args.bertopic, "SUCCESS")
         except ValueError:
@@ -597,7 +575,7 @@ def main():
                 raise
             args.bertopic = None
         order = [args.stage] if args.stage != "all" else ["discover", "consolidate", "assign"] + (["compare"] if args.bertopic else [])
-        # folder run: baru untuk all/discover, selain itu run terbaru yang punya hasil tahap sebelumnya
+        # all/discover membuat run baru; tahap lain melanjutkan run terbaru
         if args.run:
             if not args.run.is_dir():
                 raise ValueError(f"Folder run tidak ditemukan: {args.run}")

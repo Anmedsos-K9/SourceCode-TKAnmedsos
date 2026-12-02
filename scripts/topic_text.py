@@ -1,19 +1,8 @@
 r'''
-Fungsi bersama untuk pemodelan topik (dipakai skrip 08 dan 09). Bukan skrip yang dijalankan sendiri.
+Fungsi bersama skrip 08-11: memuat dataset_tk3 yang lolos validasi skrip 07 dan menyiapkan teks model.
 
-Alur data:
-    05 cleaning dan klasifikasi -> 06 dataset_tk3 -> 07 validasi struktur -> 08 BERTopic / 09 LLM -> 10 scope
-
-load_dataset() membaca dataset_tk3.parquet hanya jika skrip 07 menyatakan validasi lolos, lalu
-menambahkan kolom teks untuk model. Tidak ada pemilihan ulang komentar: semua baris dataset_tk3
-dipakai, kecuali baris yang teksnya kosong setelah penanda dihapus (tidak bisa di-embed).
     text_model         text_clean tanpa penanda [User], [Intensified], dan nama emoji
-    parent_text_model  versi yang sama dari parent_text_clean (konteks untuk balasan)
-    word_count_model   jumlah kata text_model
-
-Skrip 07 memeriksa struktur dan konsistensi, bukan kebenaran isi setiap komentar. Status anotasi
-manual dari laporan 07 ikut dikembalikan dan dicatat di ringkasan run skrip 08 dan 09.
-keep_ids (opsional) membatasi ke comment_id tertentu, untuk analisis sensitivitas dari skrip 10.
+    parent_text_model  versi yang sama dari teks komentar induk
 '''
 import json
 import re
@@ -30,7 +19,7 @@ PLACEHOLDERS = re.compile(r"\[(?:User|Intensified)\]")
 EMOJI_NAME = re.compile(r"\b[a-z]+(?:_[a-z0-9]+)+\b(?:\s+x\d+\b)?")
 SPACES = re.compile(r"\s+")
 
-# Sumber dan pembicara yang sering muncul sebagai kata kunci tanpa menjelaskan isi topik.
+# nama sumber dan pembicara video yang disamarkan sebelum embedding
 SOURCE_MENTIONS = re.compile(
     r"\b(?:frontline[\s-]+pbs(?:\s*\|\s*official)?|pbs[\s-]+frontline|"
     r"(?:the[\s-]+)?diary[\s-]+of[\s-]+(?:a[\s-]+)?ceo|thediaryofaceo|doac|"
