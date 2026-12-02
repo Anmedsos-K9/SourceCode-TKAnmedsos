@@ -6,6 +6,10 @@ Masukan (bawaan: run terbaru yang selesai):
     09 topik LLM              llm_tk3_*/assignments_definitions.parquet
     12 sentimen               sentiment_tk3_*/sentiment_predictions.parquet
     13 stance (subset all)    stance_tk3_*/stance_predictions.parquet berisi SEMUA komentar
+    anotasi topik tim         annotation/anotasi_topik_tk3.xlsx, sheet "Evaluasi LLM" (--annotation)
+Stance dan sentimen dilabeli untuk semua komentar; anotasi hanya menentukan topik mana yang dianalisis.
+Topik berlabel "Relevan" = komentar pergeseran pekerjaan (kolom relevan). Tanpa file anotasi dipakai
+llm_is_job_shift dari skrip 09 (semua topik selain OTHER).
 Metode yang dipakai (--stance-method / --sentiment-method):
     auto (bawaan) = metode dengan macro-F1 test tertinggi di run_summary.json skrip 12/13;
     tanpa evaluasi gold: llm_fewshot > llm_zeroshot > nli untuk stance, roberta > vader untuk sentimen.
@@ -13,7 +17,7 @@ Metode yang dipakai (--stance-method / --sentiment-method):
 Keluaran ke folder baru data/processed/rq2_tk3_<waktu UTC>:
     stance_by_topic.csv            jumlah dan persen stance per topik, CI 95% Wilson, net stance (%menerima - %menolak)
     sentiment_by_topic.csv         jumlah dan persen sentimen per topik
-    stance_x_sentiment.csv         tabel silang stance x sentimen (komentar job shift), jumlah dan persen baris
+    stance_x_sentiment.csv         tabel silang stance x sentimen (topik relevan), jumlah dan persen baris
     stance_x_sentiment_by_topic.csv  per topik: porsi kombinasi penting, mis. menerima+negatif (penerimaan
                                    bernada negatif) dan menolak+negatif (penolakan sinis)
     stance_by_video.csv, sentiment_by_video.csv   konteks per video (bukan temporal)
@@ -25,8 +29,8 @@ Keluaran ke folder baru data/processed/rq2_tk3_<waktu UTC>:
     fig_by_video.png               stance dan sentimen per video (dua panel)
     rq2_summary.json               ringkasan, metode terpilih, uji chi-square dan Cramer's V stance vs sentimen
 Topik dengan n < --min-n (bawaan 30) ditandai small_n; persentasenya kurang stabil.
-Topik OTHER (bukan pergeseran pekerjaan menurut 09) tetap ditulis di tabel, tetapi tidak masuk grafik
-dan tabel silang utama.
+Topik tidak relevan dan OTHER tetap ditulis di tabel (relevan = False), tetapi tidak masuk grafik,
+tabel silang, tabel per video, dan contoh.
 
 Cara run (Windows PowerShell, dari folder SourceCode-TKAnmedsos), setelah skrip 12 dan 13 (subset all):
     python .\scripts\14_rq2_analysis.py
@@ -44,6 +48,10 @@ from label_text import (  # noqa: E402
     PROCESSED, SEED, SENTIMENT_LABELS, STANCE_LABELS, latest_run, load_corpus, versioned_output, write_json)
 
 OTHER = "OTHER"
+ROOT = Path(__file__).resolve().parents[1]
+ANNOTATION = ROOT / "annotation" / "anotasi_topik_tk3.xlsx"
+ANNOTATION_SHEET = "Evaluasi LLM"
+ANNOTATION_ID, ANNOTATION_LABEL = "ID topik", "Penilaian relevansi langsung"
 STANCE_FALLBACK = ["llm_fewshot_label", "llm_zeroshot_label", "nli_label"]
 SENTIMENT_FALLBACK = ["llm_fewshot_label", "llm_zeroshot_label", "roberta_cal_label", "roberta_label", "vader_label"]
 # palet diverging (biru = menerima, merah = menolak, abu-abu netral di tengah); teks memakai tinta teks
@@ -89,6 +97,29 @@ def latest_full_sentiment_run():
     return runs[-1]
 
 
+def load_annotation(path, corpus):
+    """Topik LLM berlabel "Relevan" dari anotasi tim. Mengembalikan (set ID topik, info)."""
+    path = Path(path)
+    table = pd.read_excel(path, sheet_name=ANNOTATION_SHEET, dtype=str)
+    missing = {ANNOTATION_ID, ANNOTATION_LABEL} - set(table.columns)
+    if missing:
+        raise ValueError(f"Kolom hilang di {path.name} sheet {ANNOTATION_SHEET}: {', '.join(sorted(missing))}")
+    table = table.dropna(subset=[ANNOTATION_ID])
+    ids = table[ANNOTATION_ID].str.strip()
+    labels = table[ANNOTATION_LABEL].fillna("").str.strip().str.lower()
+    topics = set(corpus["llm_topic"])
+    unknown = set(ids) - topics
+    if unknown:
+        raise ValueError(f"ID topik di anotasi tidak ada di run skrip 09: {', '.join(sorted(unknown))}")
+    unlabeled = sorted(topics - set(ids) - {OTHER})
+    if unlabeled:
+        raise ValueError(f"Topik skrip 09 belum dianotasi: {', '.join(unlabeled)}")
+    relevant = set(ids[labels.eq("relevan")])
+    info = {"file": str(path.resolve()), "relevant_topics": sorted(relevant),
+            "not_relevant_topics": sorted(set(ids) - relevant)}
+    return relevant, info
+
+
 def wilson(k, n, z=1.96):
     if n == 0:
         return (np.nan, np.nan)
@@ -115,10 +146,12 @@ def distribution(table, group, column, labels, min_n):
                 row[f"ci95_{label}_low"], row[f"ci95_{label}_high"] = wilson(int(counts[label]), n)
             row["net_stance"] = round(row["pct_menerima"] - row["pct_menolak"], 1)
         out.append(row)
-    result = pd.DataFrame(out).sort_values("n", ascending=False)
+    result = pd.DataFrame(out)
     if group == "llm_topic_name":
-        result = pd.concat([result.loc[result[group].ne(OTHER)], result.loc[result[group].eq(OTHER)]])
-    return result.reset_index(drop=True)
+        relevant = table.drop_duplicates(group).set_index(group)["relevan"]
+        result.insert(1, "relevan", result[group].map(relevant).astype(bool))
+        return result.sort_values(["relevan", "n"], ascending=False).reset_index(drop=True)
+    return result.sort_values("n", ascending=False).reset_index(drop=True)
 
 
 def combination_by_topic(table, min_n):
@@ -127,16 +160,14 @@ def combination_by_topic(table, min_n):
         n = len(part)
         pairs = pd.crosstab(part["stance"], part["sentiment"]).reindex(
             index=STANCE_LABELS, columns=SENTIMENT_LABELS, fill_value=0)
-        row = {"llm_topic_name": topic, "n": n, "small_n": n < min_n}
+        row = {"llm_topic_name": topic, "relevan": bool(part["relevan"].iat[0]), "n": n, "small_n": n < min_n}
         for stance in STANCE_LABELS:
             for sentiment in SENTIMENT_LABELS:
                 row[f"pct_{stance}_{sentiment}"] = round(100 * pairs.loc[stance, sentiment] / n, 1)
         accept = pairs.loc["menerima"].sum()
         row["share_of_menerima_that_is_negatif"] = round(100 * pairs.loc["menerima", "negatif"] / accept, 1) if accept else np.nan
         rows.append(row)
-    result = pd.DataFrame(rows).sort_values("n", ascending=False)
-    return pd.concat([result.loc[result["llm_topic_name"].ne(OTHER)],
-                      result.loc[result["llm_topic_name"].eq(OTHER)]]).reset_index(drop=True)
+    return pd.DataFrame(rows).sort_values(["relevan", "n"], ascending=False).reset_index(drop=True)
 
 
 def association(table):
@@ -192,7 +223,7 @@ def plot_diverging(table, path, style, title, subtitle, sort_by):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     left_name, mid_name, right_name = style["order"]
-    data = table.loc[table["llm_topic_name"].ne(OTHER)].sort_values(sort_by)
+    data = table.loc[table["relevan"]].sort_values(sort_by)
     labels = [f"{t}  (n={n}{', n kecil' if s else ''})" for t, n, s in
               zip(data["llm_topic_name"], data["n"], data["small_n"])]
     left_w, mid_w, right_w = (data[f"pct_{k}"].to_numpy() for k in style["order"])
@@ -257,7 +288,7 @@ def plot_accept_tone_by_topic(table, path, min_n):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    accept = table.loc[table["stance"].eq("menerima") & table["llm_topic_name"].ne(OTHER)]
+    accept = table.loc[table["stance"].eq("menerima") & table["relevan"]]
     counts = pd.crosstab(accept["llm_topic_name"], accept["sentiment"]).reindex(
         columns=SENTIMENT_LABELS, fill_value=0)
     totals = counts.sum(axis=1)
@@ -277,7 +308,7 @@ def plot_accept_tone_by_topic(table, path, min_n):
 
 
 def plot_by_video(stance_video, sentiment_video, path):
-    """Dua panel: stance dan sentimen per video (komentar job shift)."""
+    """Dua panel: stance dan sentimen per video (topik relevan)."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -319,7 +350,7 @@ def plot_crosstab(crosstab, path):
     ax.tick_params(length=0)
     for spine in ax.spines.values():
         spine.set_visible(False)
-    ax.set_title("Stance x sentimen (komentar job shift)", fontsize=10, loc="left", color=TEXT_PRIMARY)
+    ax.set_title("Stance x sentimen (topik relevan)", fontsize=10, loc="left", color=TEXT_PRIMARY)
     fig.tight_layout()
     fig.savefig(path, dpi=200)
     plt.close(fig)
@@ -347,7 +378,14 @@ def run(args):
              .merge(sentiment_part, on="comment_id", validate="one_to_one"))
     missing = int(table["stance"].isna().sum() + table["sentiment"].isna().sum())
     table = table.dropna(subset=["stance", "sentiment"])
-    job = table.loc[table["llm_is_job_shift"]]
+    annotation_path = args.annotation or (ANNOTATION if ANNOTATION.is_file() else None)
+    if annotation_path:
+        relevant, annotation = load_annotation(annotation_path, table)
+        table["relevan"] = table["llm_topic"].isin(relevant)
+    else:
+        annotation = {"file": None, "note": "tanpa anotasi tim; relevan = llm_is_job_shift skrip 09"}
+        table["relevan"] = table["llm_is_job_shift"].astype(bool)
+    job = table.loc[table["relevan"]]
 
     output = versioned_output(args.output)
     stance_topic = distribution(table, "llm_topic_name", "stance", STANCE_LABELS, args.min_n)
@@ -374,14 +412,15 @@ def run(args):
     plot_by_video(stance_video, sentiment_video, output / "fig_by_video.png")
 
     overall = {name: frame[col].value_counts().reindex(labels, fill_value=0).to_dict()
-               for name, frame, col, labels in (("stance_job_shift", job, "stance", STANCE_LABELS),
-                                                 ("sentiment_job_shift", job, "sentiment", SENTIMENT_LABELS))}
+               for name, frame, col, labels in (("stance_relevant", job, "stance", STANCE_LABELS),
+                                                 ("sentiment_relevant", job, "sentiment", SENTIMENT_LABELS))}
     summary = {
         "stance_run": str(stance_dir), "stance_method": stance_col, "stance_method_reason": stance_why,
         "sentiment_run": str(sentiment_dir), "sentiment_method": sentiment_col, "sentiment_method_reason": sentiment_why,
-        "comments_all": len(table), "comments_job_shift": len(job), "comments_dropped_missing_label": missing,
+        "annotation": annotation,
+        "comments_all": len(table), "comments_relevant": len(job), "comments_dropped_missing_label": missing,
         "overall": overall,
-        "stance_vs_sentiment_association_job_shift": association(job),
+        "stance_vs_sentiment_association_relevant": association(job),
         "accept_with_negative_share_of_accept": round(
             100 * crosstab.loc["menerima", "negatif"] / max(crosstab.loc["menerima"].sum(), 1), 1),
         "min_n": args.min_n, "lineage": lineage,
@@ -389,9 +428,10 @@ def run(args):
     write_json(output / "rq2_summary.json", summary)
     (output / "SUCCESS").write_text("RQ2 analysis completed.\n", encoding="utf-8")
     print(f"Stance: {stance_col} ({stance_why}); sentimen: {sentiment_col} ({sentiment_why})")
-    print(stance_topic[["llm_topic_name", "n", "pct_menerima", "pct_menolak", "pct_tidak_ada", "net_stance"]].to_string(index=False))
+    print(f"Anotasi: {annotation['file'] or 'tidak ada'}; komentar relevan {len(job):,} dari {len(table):,}")
+    print(stance_topic[["llm_topic_name", "relevan", "n", "pct_menerima", "pct_menolak", "pct_tidak_ada", "net_stance"]].to_string(index=False))
     print(crosstab.to_string())
-    print(f"Cramer's V stance vs sentimen: {summary['stance_vs_sentiment_association_job_shift']['cramers_v']}")
+    print(f"Cramer's V stance vs sentimen: {summary['stance_vs_sentiment_association_relevant']['cramers_v']}")
     print(f"Hasil: {output}")
 
 
@@ -405,6 +445,8 @@ def main():
     parser.add_argument("--sentiment", type=Path, help="Run skrip 12. Bawaan: sentiment_tk3_* terbaru.")
     parser.add_argument("--stance-method", default="auto", help="auto | llm_fewshot | llm_zeroshot | nli")
     parser.add_argument("--sentiment-method", default="auto", help="auto | roberta | vader")
+    parser.add_argument("--annotation", type=Path,
+                        help=f"File anotasi topik tim (sheet '{ANNOTATION_SHEET}'). Bawaan: {ANNOTATION.relative_to(ROOT)} jika ada.")
     parser.add_argument("--min-n", type=int, default=30)
     parser.add_argument("--examples", type=int, default=2, help="Contoh komentar per topik x stance.")
     parser.add_argument("--output", type=Path, default=PROCESSED / "rq2_tk3")
