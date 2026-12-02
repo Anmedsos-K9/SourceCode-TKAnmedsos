@@ -267,8 +267,8 @@ def plot_accept_tone_by_topic(table, path, min_n):
     fig, ax = plt.subplots(figsize=(10, 0.42 * len(order) + 1.9))
     _stacked(ax, names, [pct.loc[t].to_dict() for t in order], SENTIMENT_STYLE)
     _style_axis(ax, plt, len(order))
-    _title(ax, "Nada penerimaan: sentimen komentar yang menerima narasi penggantian, per topik",
-           "n = jumlah komentar 'menerima' pada topik itu; diurutkan menurut porsi negatif.")
+    _title(ax, "Nada penerimaan per topik",
+           "Sentimen komentar yang menerima narasi penggantian; n = jumlah komentar 'menerima'.")
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.05 if len(order) > 8 else -0.12), ncol=3,
               frameon=False, fontsize=8.5)
     fig.tight_layout()

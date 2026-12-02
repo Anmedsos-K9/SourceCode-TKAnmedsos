@@ -1,35 +1,16 @@
 r'''
-Penilaian cakupan (scope) topik secara otomatis untuk hasil BERTopic (skrip 08) dan LLM (skrip 09).
-Dijalankan SETELAH 08 dan 09. Skrip ini tidak mengubah topik dan tidak menggabungkan kedua metode:
-hasil 08 dan 09 tetap terpisah, skrip ini hanya memberi label in/out scope dan membandingkannya.
+Label cakupan (in/out scope) otomatis untuk topik BERTopic (skrip 08) dan LLM (skrip 09). Topik tidak diubah.
 
-Cara kerja:
-    1. Setiap komentar di-embed dengan model yang sama dengan skrip 08 (embeddings.npy dipakai ulang jika ada).
-    2. Kalimat anchor di scripts/scope_anchors.json di-embed dengan model yang sama.
-       Famili in-scope = enam frame pergeseran pekerjaan; famili off-scope = tema yang dikecualikan.
-    3. margin = (kemiripan tertinggi ke anchor in-scope) - (kemiripan tertinggi ke anchor off-scope).
-       Komentar in scope jika margin > 0; ambang 0 berasal dari definisi, bukan dari bentuk distribusi.
-    4. Topik in scope jika porsi komentarnya dengan margin > 0 minimal --topic-share (bawaan 0.5).
-       Label dihitung ulang pada margin -0.05, 0, +0.05 (tabel sensitivitas); topik yang berubah = borderline.
-    5. Audit bias: frame anchor mana yang paling cocok untuk komentar in scope, dan porsi in scope per kolom
-       frame_* dari skrip 05 (pembanding regex, bukan sumber anchor).
-    6. Perbandingan BERTopic vs LLM (NMI, ARI) pada semua komentar dan pada komentar in scope saja.
+Setiap komentar diberi margin = kemiripan tertinggi ke kalimat jangkar dalam cakupan dikurangi kemiripan
+tertinggi ke jangkar di luar cakupan (scripts/scope_anchors.json). Topik dalam cakupan jika minimal 50%
+komentarnya bermargin positif; topik yang labelnya berubah pada margin -0,05 sampai +0,05 ditandai borderline.
 
-Cara run (Windows PowerShell, dari folder SourceCode-TKAnmedsos):
+Cara run (dari folder SourceCode-TKAnmedsos):
     python .\scripts\10_scope_topics.py
-    Bawaan: run bertopic_tk3_* terbaru (skrip 08) dan run llm_tk3_* terbaru yang punya
-    assignments_definitions.parquet (skrip 09). Hasil ke folder baru data/processed/scope_tk3_<waktu UTC>.
-    --bertopic FOLDER / --llm-run FOLDER   pakai run tertentu (mis. run lama bertopic_run1_tk3)
-    --llm-assignments FILE                 pakai file assignments tertentu
-    --variant fewshot                      pakai assignments_<varian>.parquet
-    --no-llm                               hanya BERTopic yang dinilai
 
-Validasi opsional (sekali saja, tidak wajib untuk menjalankan alur):
-    --audit-sample 100              tulis audit_sample.csv berisi 100 komentar acak tanpa skor; isi kolom human_in_scope (1/0)
-    --audit-labels path\audit.csv   hitung precision, recall, F1, kappa skor otomatis terhadap label manual
-
-Analisis sensitivitas opsional: in_scope_comment_ids.csv dapat diberikan ke skrip 08 dan 09 lewat --keep-ids
-untuk menjalankan ulang kedua metode hanya pada komentar in scope (gunakan folder --output baru).
+Hasil: data/processed/scope_tk3_<waktu UTC>/ (topic_scope_*.csv, comment_scope.parquet, run_summary.json).
+Bawaan memakai run 08 dan 09 terbaru; --bertopic, --llm-run, atau --no-llm untuk memilih lain.
+--audit-sample N dan --audit-labels FILE untuk validasi manual opsional.
 '''
 import argparse
 import hashlib
@@ -42,7 +23,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from topic_text import PROCESSED, latest_run, versioned_output  # noqa: E402  (scripts/topic_text.py)
+from topic_text import PROCESSED, latest_run, versioned_output  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB_DIR = ROOT / "pylibs"
@@ -55,7 +36,7 @@ FRAME_COLUMNS = [
     "frame_replacement", "frame_use_at_work", "frame_skills",
     "frame_capability", "frame_augmentation", "frame_transformation",
 ]
-# bukan topik: outlier BERTopic, serta OTHER (kategori luar-cakupan milik LLM sendiri) dan UNASSIGNED
+# label yang bukan topik
 NON_TOPICS = {"bertopic": {-1}, "llm": {"UNASSIGNED", "OTHER"}}
 
 
@@ -82,8 +63,8 @@ def load_anchors(path):
 
 # --------------------------------------------------------------- embeddings
 def embed(docs, anchors, args, bertopic_dir, run_args):
-    """Embedding komentar dan anchor dengan model dan pengaturan yang sama seperti skrip 08."""
-    if args.embedder == "tfidf":  # hanya untuk uji alur tanpa internet; hasil TIDAK bermakna
+    """Embedding komentar dan jangkar dengan model yang sama seperti skrip 08."""
+    if args.embedder == "tfidf":  # hanya untuk uji alur
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.preprocessing import normalize
         vectorizer = TfidfVectorizer(stop_words="english", sublinear_tf=True).fit(docs + anchors)
@@ -161,7 +142,7 @@ def topic_scope(frame, topic_col, margins, topic_share, non_topics, names=None):
 
 
 def frame_audit(scored):
-    """Audit bias: apakah anchor membuat satu frame mendominasi dan frame lain terbuang."""
+    """Porsi komentar dalam cakupan per famili jangkar dan per frame regex."""
     in_scope = scored[scored["margin"] > 0]
     best = in_scope["best_in_family"].value_counts(normalize=True).rename("share_of_in_scope_comments")
     rows = []
@@ -301,7 +282,6 @@ def run(args):
         scored = scored.merge(merged[["comment_id", "llm_topic", "llm_topic_name", "llm_topic_in_scope"]],
                               on="comment_id", how="left")
 
-    # audit bias dan keluaran per komentar
     by_family, by_regex = frame_audit(scored)
     by_family.to_csv(args.output / "audit_anchor_family.csv", index=False)
     by_regex.to_csv(args.output / "audit_regex_frames.csv", index=False)
